@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#3b82f6" />
+  <title>极简四象限待办 · 多端同步版</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js 可视化图表 -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- SortableJS 跨象限拖拽 -->
+  <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.2/Sortable.min.js"></script>
+  <!-- Supabase SDK -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { -webkit-tap-highlight-color: transparent; background-color: #f8fafc; }
+    .quadrant-list { min-height: 140px; }
+    .sortable-ghost { opacity: 0.4; background: #e0f2fe; border-radius: 0.5rem; }
+  </style>
+</head>
+<body class="text-slate-800 pb-16">
+
+  <!-- 顶部导航栏 -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-20 px-4 py-3 shadow-sm">
+    <div class="max-w-6xl mx-auto flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <span class="text-xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">FlowTodo</span>
+        <span id="syncBadge" class="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-medium">本地模式</span>
+      </div>
+      <button onclick="openSettings()" class="text-sm px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium transition">
+        云同步配置
+      </button>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 pt-5 space-y-5">
+
+    <!-- 1. 可视化数据看板 -->
+    <section class="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex items-center justify-between">
+        <div>
+          <p class="text-xs text-slate-400 font-medium">总任务完成进度</p>
+          <p id="statText" class="text-2xl font-bold mt-1 text-slate-800">0 / 0</p>
+          <p id="statRate" class="text-xs text-blue-600 mt-1 font-medium">完成率 0%</p>
+        </div>
+        <div class="w-20 h-20">
+          <canvas id="ringChart"></canvas>
+        </div>
+      </div>
+
+      <div class="md:col-span-2 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+        <p class="text-xs text-slate-400 font-medium mb-2">四象限待办分布（未完成 vs 已完成）</p>
+        <div class="h-24">
+          <canvas id="barChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 快速录入栏 -->
+    <section class="bg-white p-3 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row gap-2">
+      <input id="taskInput" type="text" placeholder="输入待办事项，按回车快速添加..."
+        class="flex-1 px-3 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:border-blue-500"
+        onkeydown="if(event.key==='Enter') addTask()" />
+      <div class="flex gap-2">
+        <select id="quadrantSelect" class="px-3 py-2 text-sm rounded-xl border border-slate-200 bg-slate-50 focus:outline-none">
+          <option value="q1">🔴 重要且紧急</option>
+          <option value="q2" selected>🔵 重要不紧急</option>
+          <option value="q3">🟡 紧急不重要</option>
+          <option value="q4">⚪ 不重要不紧急</option>
+        </select>
+        <button onclick="addTask()" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-xl transition shrink-0">
+          添加
+        </button>
+      </div>
+    </section>
+
+    <!-- 3. 四象限拖拽看板 -->
+    <section class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <!-- Q1 -->
+      <div class="bg-white rounded-2xl border border-rose-200 shadow-sm overflow-hidden">
+        <div class="bg-rose-50 px-4 py-2.5 border-b border-rose-100 flex justify-between items-center">
+          <span class="text-sm font-bold text-rose-700">🔴 重要且紧急（马上做）</span>
+          <span id="count-q1" class="text-xs text-rose-600 font-semibold">0</span>
+        </div>
+        <ul id="list-q1" data-quadrant="q1" class="quadrant-list p-3 space-y-2"></ul>
+      </div>
+
+      <!-- Q2 -->
+      <div class="bg-white rounded-2xl border border-blue-200 shadow-sm overflow-hidden">
+        <div class="bg-blue-50 px-4 py-2.5 border-b border-blue-100 flex justify-between items-center">
+          <span class="text-sm font-bold text-blue-700">🔵 重要不紧急（计划做）</span>
+          <span id="count-q2" class="text-xs text-blue-600 font-semibold">0</span>
+        </div>
+        <ul id="list-q2" data-quadrant="q2" class="quadrant-list p-3 space-y-2"></ul>
+      </div>
+
+      <!-- Q3 -->
+      <div class="bg-white rounded-2xl border border-amber-200 shadow-sm overflow-hidden">
+        <div class="bg-amber-50 px-4 py-2.5 border-b border-amber-100 flex justify-between items-center">
+          <span class="text-sm font-bold text-amber-700">🟡 紧急不重要（委托/快速处理）</span>
+          <span id="count-q3" class="text-xs text-amber-600 font-semibold">0</span>
+        </div>
+        <ul id="list-q3" data-quadrant="q3" class="quadrant-list p-3 space-y-2"></ul>
+      </div>
+
+      <!-- Q4 -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="bg-slate-100 px-4 py-2.5 border-b border-slate-200 flex justify-between items-center">
+          <span class="text-sm font-bold text-slate-700">⚪ 不重要不紧急（稍后/削减）</span>
+          <span id="count-q4" class="text-xs text-slate-600 font-semibold">0</span>
+        </div>
+        <ul id="list-q4" data-quadrant="q4" class="quadrant-list p-3 space-y-2"></ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- 云同步配置弹窗 -->
+  <div id="settingsModal" class="fixed inset-0 bg-black/40 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl">
+      <h3 class="text-base font-bold text-slate-800">配置 Supabase 云端多端同步</h3>
+      <p class="text-xs text-slate-500 leading-relaxed">
+        填入你的 Supabase Project URL 与 anon public key，手机与电脑填入相同信息即可实现秒级实时互通。留空则仅保存在当前设备本地。
+      </p>
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Supabase URL</label>
+          <input id="sbUrlInput" type="text" placeholder="https://xxxxxx.supabase.co"
+            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">Supabase Anon Key</label>
+          <input id="sbKeyInput" type="password" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
+            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-blue-500" />
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button onclick="closeSettings()" class="px-4 py-2 text-sm rounded-xl bg-slate-100 text-slate-600">取消</button>
+        <button onclick="saveSettings()" class="px-4 py-2 text-sm rounded-xl bg-blue-600 text-white font-medium">保存并连接</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ================= 动态注入 PWA Manifest =================
+    const manifest = {
+      name: "FlowTodo 四象限待办",
+      short_name: "FlowTodo",
+      start_url: ".",
+      display: "standalone",
+      background_color: "#f8fafc",
+      theme_color: "#3b82f6",
+      icons: [{
+        src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%233b82f6'/><path d='M28 52 L43 67 L72 35' stroke='white' stroke-width='10' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>",
+        sizes: "192x192",
+        type: "image/svg+xml"
+      }]
+    };
+    const manifestLink = document.createElement('link');
+    manifestLink.rel = 'manifest';
+    manifestLink.href = 'data:application/manifest+json,' + encodeURIComponent(JSON.stringify(manifest));
+    document.head.appendChild(manifestLink);
+
+    // ================= 状态管理与同步核心 =================
+    let tasks = [];
+    let supabaseClient = null;
+    let ringChart = null;
+    let barChart = null;
+
+    const LOCAL_STORAGE_KEY = 'flowtodo_tasks_v1';
+    const SB_CONFIG_KEY = 'flowtodo_sb_config';
+
+    async function initApp() {
+      initCharts();
+      initDragAndDrop();
+
+      const savedConfig = JSON.parse(localStorage.getItem(SB_CONFIG_KEY) || '{}');
+      if (savedConfig.url && savedConfig.key) {
+        await connectSupabase(savedConfig.url, savedConfig.key);
+      } else {
+        tasks = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEY) || '[]');
+        renderAll();
+      }
+    }
+
+    async function connectSupabase(url, key) {
+      try {
+        supabaseClient = window.supabase.createClient(url, key);
+        const { data, error } = await supabaseClient.from('tasks').select('*').order('created_at', { ascending: false });
+        if (error) throw error;
+
+        tasks = data || [];
+        updateSyncBadge(true);
+        renderAll();
+
+        // 开启多端秒级实时监听
+        supabaseClient
+          .channel('public:tasks')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, async () => {
+            const { data: latest } = await supabaseClient.from('tasks').select('*').order('created_at', { ascending: false });
+            if (latest) {
+              tasks = latest;
+              renderAll();
+            }
+          })
+          .subscribe();
+      } catch (err) {
+        alert('连接 Supabase 失败，请检查 URL、Key 或是否已创建 tasks 表：\n' + err.message);
+        supabaseClient = null;
+        updateSyncBadge(false);
+      }
+    }
+
+    function updateSyncBadge(isCloud) {
+      const badge = document.getElementById('syncBadge');
+      if (isCloud) {
+        badge.textContent = '云端实时同步中';
+        badge.className = 'text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-medium';
+      } else {
+        badge.textContent = '本地模式';
+        badge.className = 'text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-medium';
+      }
+    }
+
+    // ================= 增删改查操作 =================
+    async function addTask() {
+      const input = document.getElementById('taskInput');
+      const title = input.value.trim();
+      const quadrant = document.getElementById('quadrantSelect').value;
+      if (!title) return;
+
+      input.value = '';
+      const newTask = {
+        id: crypto.randomUUID(),
+        title,
+        quadrant,
+        is_done: false,
+        created_at: new Date().toISOString()
+      };
+
+      tasks.unshift(newTask);
+      renderAll();
+
+      if (supabaseClient) {
+        await supabaseClient.from('tasks').insert([newTask]);
+      } else {
+        saveLocal();
+      }
+    }
+
+    async function toggleTask(id) {
+      const target = tasks.find(t => t.id === id);
+      if (!target) return;
+      target.is_done = !target.is_done;
+      renderAll();
+
+      if (supabaseClient) {
+        await supabaseClient.from('tasks').update({ is_done: target.is_done }).eq('id', id);
+      } else {
+        saveLocal();
+      }
+    }
+
+    async function deleteTask(id) {
+      tasks = tasks.filter(t => t.id !== id);
+      renderAll();
+
+      if (supabaseClient) {
+        await supabaseClient.from('tasks').delete().eq('id', id);
+      } else {
+        saveLocal();
+      }
+    }
+
+    async function moveTaskQuadrant(id, newQuadrant) {
+      const target = tasks.find(t => t.id === id);
+      if (!target || target.quadrant === newQuadrant) return;
+      target.quadrant = newQuadrant;
+      renderAll();
+
+      if (supabaseClient) {
+        await supabaseClient.from('tasks').update({ quadrant: newQuadrant }).eq('id', id);
+      } else {
+        saveLocal();
+      }
+    }
+
+    function saveLocal() {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(tasks));
+    }
+
+    // ================= 拖拽与界面渲染 =================
+    function initDragAndDrop() {
+      ['q1', 'q2', 'q3', 'q4'].forEach(q => {
+        const el = document.getElementById(`list-${q}`);
+        new Sortable(el, {
+          group: 'quadrants',
+          animation: 150,
+          delay: 100,
+          delayOnTouchOnly: true,
+          onEnd: (evt) => {
+            const taskId = evt.item.dataset.id;
+            const targetQuadrant = evt.to.dataset.quadrant;
+            moveTaskQuadrant(taskId, targetQuadrant);
+          }
+        });
+      });
+    }
+
+    function renderAll() {
+      ['q1', 'q2', 'q3', 'q4'].forEach(q => {
+        const listEl = document.getElementById(`list-${q}`);
+        const qTasks = tasks.filter(t => t.quadrant === q);
+        document.getElementById(`count-${q}`).textContent = qTasks.length;
+
+        listEl.innerHTML = qTasks.map(t => `
+          <li data-id="${t.id}" class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-100 bg-slate-50/70 hover:bg-slate-100/80 transition cursor-grab">
+            <label class="flex items-center gap-2.5 flex-1 cursor-pointer select-none">
+              <input type="checkbox" ${t.is_done ? 'checked' : ''} onchange="toggleTask('${t.id}')"
+                class="w-4 h-4 rounded text-blue-600 focus:ring-0 cursor-pointer" />
+              <span class="text-sm ${t.is_done ? 'line-through text-slate-400' : 'text-slate-700'}">${escapeHtml(t.title)}</span>
+            </label>
+            <button onclick="deleteTask('${t.id}')" class="text-xs text-slate-400 hover:text-rose-500 px-1.5 py-0.5">✕</button>
+          </li>
+        `).join('');
+      });
+
+      updateCharts();
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({ '&': '&', '<': '<', '>': '>', '"': '"', "'": ''' }[m]));
+    }
+
+    // ================= 可视化图表 =================
+    function initCharts() {
+      ringChart = new Chart(document.getElementById('ringChart'), {
+        type: 'doughnut',
+        data: {
+          labels: ['已完成', '未完成'],
+          datasets: [{ data: [0, 1], backgroundColor: ['#3b82f6', '#e2e8f0'], borderWidth: 0 }]
+        },
+        options: { cutout: '72%', plugins: { legend: { display: false }, tooltip: { enabled: false } } }
+      });
+
+      barChart = new Chart(document.getElementById('barChart'), {
+        type: 'bar',
+        data: {
+          labels: ['重要紧急', '重要不紧急', '紧急不重要', '不重要不紧急'],
+          datasets: [
+            { label: '未完成', data: [0, 0, 0, 0], backgroundColor: '#93c5fd', borderRadius: 4 },
+            { label: '已完成', data: [0, 0, 0, 0], backgroundColor: '#2563eb', borderRadius: 4 }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true, ticks: { stepSize: 1 } } },
+          plugins: { legend: { position: 'right', labels: { boxWidth: 10, font: { size: 11 } } } }
+        }
+      });
+    }
+
+    function updateCharts() {
+      const total = tasks.length;
+      const done = tasks.filter(t => t.is_done).length;
+      const pending = total - done;
+      const rate = total === 0 ? 0 : Math.round((done / total) * 100);
+
+      document.getElementById('statText').textContent = `${done} / ${total}`;
+      document.getElementById('statRate').textContent = `完成率 ${rate}%`;
+
+      ringChart.data.datasets[0].data = total === 0 ? [0, 1] : [done, pending];
+      ringChart.update();
+
+      const qs = ['q1', 'q2', 'q3', 'q4'];
+      barChart.data.datasets[0].data = qs.map(q => tasks.filter(t => t.quadrant === q && !t.is_done).length);
+      barChart.data.datasets[1].data = qs.map(q => tasks.filter(t => t.quadrant === q && t.is_done).length);
+      barChart.update();
+    }
+
+    // ================= 设置弹窗逻辑 =================
+    function openSettings() {
+      const saved = JSON.parse(localStorage.getItem(SB_CONFIG_KEY) || '{}');
+      document.getElementById('sbUrlInput').value = saved.url || '';
+      document.getElementById('sbKeyInput').value = saved.key || '';
+      document.getElementById('settingsModal').classList.replace('hidden', 'flex');
+    }
+
+    function closeSettings() {
+      document.getElementById('settingsModal').classList.replace('flex', 'hidden');
+    }
+
+    async function saveSettings() {
+      const url = document.getElementById('sbUrlInput').value.trim();
+      const key = document.getElementById('sbKeyInput').value.trim();
+      localStorage.setItem(SB_CONFIG_KEY, JSON.stringify({ url, key }));
+      closeSettings();
+      if (url && key) {
+        await connectSupabase(url, key);
+      } else {
+        supabaseClient = null;
+        updateSyncBadge(false);
+        tasks = JSON.parse(localStorage.getItem(LOCAL_STORAGE_KEY) || '[]');
+        renderAll();
+      }
+    }
+
+    initApp();
+  </script>
+</body>
+</html>
